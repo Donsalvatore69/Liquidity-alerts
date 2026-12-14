@@ -1,0 +1,24 @@
+{
+  "symbols": [
+    { "name": "Gold", "yahoo": "GC=F" },
+    { "name": "Nasdaq", "yahoo": "NQ=F" },
+    { "name": "Dow Jones", "yahoo": "YM=F" },
+    { "name": "Bitcoin", "binance": "BTCUSDT", "yahoo": "BTC-USD" }
+  ],
+  "timeframes": ["15m"],
+  "account": { "balance": 10000, "riskPctReversal": 2, "riskPctContinuation": 3 },
+  "costs": { "Gold": 0.4, "Nasdaq": 2, "Dow Jones": 5, "Bitcoin": 40 },
+  "alertWindowBars": 2,
+  "engine": {
+    "zoneMode": "swing",
+    "zoneWickEntry": true,
+    "swingATR": 2,
+    "minRun": 3,
+    "minZoneATR": 1.0,
+    "zoneMaxAge": 60,
+    "retestMaxBars": 20,
+    "minRR": 1.0,
+    "contRR": 3,
+    "dayStartUTC": 22
+  }
+}
