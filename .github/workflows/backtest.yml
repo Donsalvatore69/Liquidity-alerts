@@ -2,6 +2,11 @@ name: Backtest
 
 on:
   workflow_dispatch:
+    inputs:
+      nocost:
+        description: "Ignore spreads (gross results, to separate cost from rules)"
+        type: boolean
+        default: false
 
 jobs:
   backtest:
@@ -13,7 +18,14 @@ jobs:
         with:
           node-version: 22
       - name: Run backtest
-        run: node backtest.js --years 5
+        env:
+          NOCOST: ${{ inputs.nocost }}
+        run: |
+          if [ "$NOCOST" = "true" ]; then
+            node backtest.js --years 5 --nocost
+          else
+            node backtest.js --years 5
+          fi
       - name: Show the report on the run page
         if: always()
         run: |
