@@ -181,7 +181,7 @@ function account(ts) {
           sym: sym.name, tf, model: s.model, kind: s.kind, dir: s.dir, win,
           half: s.t < mid ? 1 : 2,
           exitT: cs[s.outcome.exitIdx].t,
-          r: (win ? s.rr : -1) - cost / s.risk,
+          r: s.outcome.r - cost / s.risk,
           riskPct: s.kind === 'continuation' ? config.account.riskPctContinuation : config.account.riskPctReversal,
         });
       }

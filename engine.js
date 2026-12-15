@@ -35,6 +35,11 @@
     minRR: 1.0, // skip reversals with less than this reward:risk
     contRR: 3, // continuation target in R (your range: 3-8)
     stopBufferATR: 0.1, // stop padding beyond the candle extreme
+    breakEvenPts: 0, // move the stop to entry once price is this many points in profit (0 = off)
+    targetMode: 'level', // 'level' = opposite line (reversal) or contRR (continuation); 'untouched' = nearest untouched FVG or swing level
+    targetMinRR: 2, // untouched mode: the target must be at least this many R away, otherwise skip the trade
+    targetLookback: 500, // untouched mode: how many candles back to look for levels
+    pivotBars: 5, // untouched mode: a swing high/low needs this many lower/higher candles on each side
     engulfToleranceATR: 0.1, // open may be this far inside the break candle body
     dayStartUTC: 22, // hour (UTC) the trading day rolls over
     zoneWickEntry: true, // zones: a wick through a line that closes back inside is entered on that close.
@@ -294,18 +299,83 @@
   }
 
   // ---- outcome of a signal on later candles (stop first if both hit) -----
-  function simulate(cs, sig) {
+  // Break-even: once a candle reaches entry +/- breakEvenPts the stop moves to entry, from the NEXT
+  // candle on (we cannot know the order of prices inside one candle). A stopped-at-entry trade is 'be', 0R.
+  function simulate(cs, sig, be) {
+    let stop = sig.stop;
+    let moved = false;
+    const trigger = be > 0 ? (sig.dir === 'long' ? sig.entry + be : sig.entry - be) : null;
     for (let j = sig.idx + 1; j < cs.length; j++) {
       const c = cs[j];
       if (sig.dir === 'long') {
-        if (c.l <= sig.stop) return { result: 'loss', r: -1, exitIdx: j };
+        if (c.l <= stop) return moved ? { result: 'be', r: 0, exitIdx: j } : { result: 'loss', r: -1, exitIdx: j };
         if (c.h >= sig.target) return { result: 'win', r: sig.rr, exitIdx: j };
+        if (trigger !== null && !moved && c.h >= trigger) { moved = true; stop = sig.entry; }
       } else {
-        if (c.h >= sig.stop) return { result: 'loss', r: -1, exitIdx: j };
+        if (c.h >= stop) return moved ? { result: 'be', r: 0, exitIdx: j } : { result: 'loss', r: -1, exitIdx: j };
         if (c.l <= sig.target) return { result: 'win', r: sig.rr, exitIdx: j };
+        if (trigger !== null && !moved && c.l <= trigger) { moved = true; stop = sig.entry; }
       }
     }
     return { result: 'open', r: 0, exitIdx: null };
+  }
+
+  // ---- untouched targets: swing highs/lows and fair value gaps nobody has traded back to yet ----
+  function buildTargetLevels(cs, cfg) {
+    const n = cfg.pivotBars, look = cfg.targetLookback;
+    const out = []; // { kind, confirm, price, lo, hi, touched }
+    const overlap = (i, lo, hi, from) => {
+      for (let k = from; k < cs.length && k <= i + look + n + 2; k++) if (cs[k].l <= hi && cs[k].h >= lo) return k;
+      return Infinity;
+    };
+    for (let i = n; i < cs.length - n; i++) {
+      let isH = true, isL = true;
+      for (let k = 1; k <= n; k++) {
+        if (cs[i - k].h >= cs[i].h || cs[i + k].h > cs[i].h) isH = false;
+        if (cs[i - k].l <= cs[i].l || cs[i + k].l < cs[i].l) isL = false;
+        if (!isH && !isL) break;
+      }
+      if (isH) out.push({ kind: 'swing high', confirm: i + n, price: cs[i].h, lo: cs[i].h, hi: cs[i].h, touched: overlap(i, cs[i].h, Infinity, i + n + 1) });
+      if (isL) out.push({ kind: 'swing low', confirm: i + n, price: cs[i].l, lo: cs[i].l, hi: cs[i].l, touched: overlap(i, -Infinity, cs[i].l, i + n + 1) });
+    }
+    for (let i = 2; i < cs.length; i++) {
+      const a = cs[i - 2], c = cs[i];
+      if (c.l > a.h) out.push({ kind: 'fair value gap', confirm: i, lo: a.h, hi: c.l, touched: overlap(i, a.h, c.l, i + 1) });
+      else if (c.h < a.l) out.push({ kind: 'fair value gap', confirm: i, lo: c.h, hi: a.l, touched: overlap(i, c.h, a.l, i + 1) });
+    }
+    out.sort((x, y) => x.confirm - y.confirm);
+    return out;
+  }
+
+  // Replace the signal's target with the nearest untouched level at least targetMinRR away. Null = skip.
+  function retarget(sig, levels, cfg) {
+    const j = sig.idx;
+    let best = null;
+    // first level that could be in range (binary search on confirm index)
+    let lo = 0, hi = levels.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (levels[m].confirm < j - cfg.targetLookback) lo = m + 1; else hi = m; }
+    const minDist = cfg.targetMinRR * sig.risk;
+    for (let k = lo; k < levels.length && levels[k].confirm <= j; k++) {
+      const L = levels[k];
+      if (L.touched <= j) continue;
+      let price;
+      if (sig.dir === 'long') {
+        if (L.kind === 'swing low') continue;
+        price = L.lo; // first price a rising market would reach
+      } else {
+        if (L.kind === 'swing high') continue;
+        price = L.hi;
+      }
+      const dist = sig.dir === 'long' ? price - sig.entry : sig.entry - price;
+      if (dist < minDist) continue;
+      if (!best || dist < best.dist) best = { dist, price, kind: L.kind };
+    }
+    if (!best) return null;
+    sig.target = best.price;
+    sig.rr = best.dist / sig.risk;
+    sig.targetKind = best.kind;
+    sig.targets = [{ r: Math.round(sig.rr * 10) / 10, price: best.price }];
+    return sig;
   }
 
   function dayKey(t, cfg) {
@@ -347,7 +417,9 @@
   function analyze(cs, override) {
     const cfg = Object.assign({}, DEFAULTS, override || {});
     const atr = computeATR(cs, cfg.atrPeriod);
-    const signals = [];
+    const untouched = cfg.targetMode === 'untouched';
+    const scanCfg = untouched ? Object.assign({}, cfg, { minRR: 0 }) : cfg; // untouched mode sets its own target, so judge R:R afterwards
+    let signals = [];
     let zones = [];
     let pdLevels = [];
 
@@ -357,21 +429,25 @@
         z.type = 'zone';
         const end = z.activeFrom + cfg.zoneMaxAge;
         z.endIdx = Math.min(end, cs.length - 1);
-        signals.push(...scanLevel(cs, atr, z, z.activeFrom, end, cfg, cfg.zoneWickEntry));
+        signals.push(...scanLevel(cs, atr, z, z.activeFrom, end, scanCfg, cfg.zoneWickEntry));
       }
     }
     if (cfg.usePrevDay) {
       pdLevels = prevDayLevels(cs, cfg);
-      for (const lv of pdLevels) signals.push(...scanLevel(cs, atr, lv, lv.from, lv.to, cfg, true));
+      for (const lv of pdLevels) signals.push(...scanLevel(cs, atr, lv, lv.from, lv.to, scanCfg, true));
     }
 
+    if (untouched) {
+      const levels = buildTargetLevels(cs, cfg);
+      signals = signals.map((x) => retarget(x, levels, cfg)).filter(Boolean);
+    }
     signals.sort((a, b) => a.idx - b.idx);
-    for (const s of signals) s.outcome = simulate(cs, s);
+    for (const s of signals) s.outcome = simulate(cs, s, cfg.breakEvenPts);
     return { cfg, atr, zones, pdLevels, signals, stats: summarize(signals) };
   }
 
   function summarize(signals) {
-    const blank = () => ({ trades: 0, wins: 0, losses: 0, open: 0, winRate: null, totalR: 0, avgR: null });
+    const blank = () => ({ trades: 0, wins: 0, losses: 0, be: 0, open: 0, winRate: null, totalR: 0, avgR: null });
     const by = { all: blank(), M1: blank(), M2: blank(), M3: blank() };
     for (const s of signals) {
       for (const key of ['all', s.model]) {
@@ -383,12 +459,13 @@
         } else if (s.outcome.result === 'loss') {
           b.losses++;
           b.totalR -= 1;
-        } else b.open++;
+        } else if (s.outcome.result === 'be') b.be++;
+        else b.open++;
       }
     }
     for (const k of Object.keys(by)) {
       const b = by[k];
-      const closed = b.wins + b.losses;
+      const closed = b.wins + b.losses + b.be;
       b.winRate = closed ? b.wins / closed : null;
       b.avgR = closed ? b.totalR / closed : null;
     }

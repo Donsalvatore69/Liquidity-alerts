@@ -216,4 +216,61 @@ const cfg = { dayStartUTC: 0, usePrevDay: false, zoneMode: 'candles' };
     ['M1', 'M2', 'M3'].map((k) => k + ' n=' + st[k].trades + ' avgR=' + (st[k].avgR == null ? '-' : st[k].avgR.toFixed(2))).join(' | '));
 })();
 
+// ---- Break-even stop ---------------------------------------------------
+(function breakEven() {
+  const sig = { dir: 'long', idx: 0, entry: 100, stop: 98, target: 106, rr: 3 };
+  const base = [mk(0, 100, 100, 100, 100)];
+  // reaches +1 (trigger), then falls back through entry -> stopped at entry for 0R
+  let o = E.simulate(base.concat([mk(1, 100, 101.5, 99.5, 101), mk(2, 101, 101.2, 99.9, 100)]), sig, 1);
+  assert.strictEqual(o.result, 'be'); assert.strictEqual(o.r, 0); assert.strictEqual(o.exitIdx, 2);
+  // same candle that reaches the trigger also dips below entry: stop has not moved yet, so no exit
+  o = E.simulate(base.concat([mk(1, 100, 101.5, 99.5, 101), mk(2, 101, 107, 100.5, 106)]), sig, 1);
+  assert.strictEqual(o.result, 'win');
+  // off: same path without break-even is a normal win/loss logic
+  o = E.simulate(base.concat([mk(1, 100, 101.5, 99.5, 101), mk(2, 101, 101.2, 99.9, 100), mk(3, 100, 100.5, 97.5, 98)]), sig, 0);
+  assert.strictEqual(o.result, 'loss');
+  // short mirror
+  const sh = { dir: 'short', idx: 0, entry: 100, stop: 102, target: 94, rr: 3 };
+  o = E.simulate(base.concat([mk(1, 100, 100.5, 98.5, 99), mk(2, 99, 100.1, 98.8, 100)]), sh, 1);
+  assert.strictEqual(o.result, 'be'); assert.strictEqual(o.r, 0);
+  // stop hit before the trigger is a normal -1R loss even with break-even on
+  o = E.simulate(base.concat([mk(1, 100, 100.4, 97.5, 98)]), sig, 1);
+  assert.strictEqual(o.result, 'loss'); assert.strictEqual(o.r, -1);
+  console.log('ok  break-even: 0R exit after trigger, no same-candle cheating, short mirror, -1R before trigger');
+})();
+
+// ---- Untouched targets (FVG / swing) + break-even on random data -------
+(function untouched() {
+  let seed = 7;
+  const rnd = () => {
+    seed |= 0; seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const cs = [];
+  let p = 1000;
+  for (let i = 0; i < 3000; i++) {
+    const o = p, c = o + (rnd() - 0.5) * 8, h = Math.max(o, c) + rnd() * 2, l = Math.min(o, c) - rnd() * 2;
+    cs.push({ t: i * HOUR, o, h, l, c });
+    p = c;
+  }
+  const over = { dayStartUTC: 0, targetMode: 'untouched', breakEvenPts: 1 };
+  const full = E.analyze(cs, over);
+  assert.ok(full.signals.length > 10, 'expected untouched-mode signals, got ' + full.signals.length);
+  for (const x of full.signals) {
+    assert.ok(x.rr >= 2 - 1e-9, 'target must be at least 2R away');
+    assert.ok(['swing high', 'swing low', 'fair value gap'].includes(x.targetKind));
+    assert.ok(x.dir === 'long' ? x.target > x.entry : x.target < x.entry);
+    assert.ok(['win', 'loss', 'be', 'open'].includes(x.outcome.result));
+  }
+  assert.ok(full.signals.some((x) => x.outcome.result === 'be'), 'expected some break-even exits');
+  const key = (arr, n) => arr.filter((x) => x.idx < n - 1).map((x) => x.id + '@' + x.target.toFixed(6)).sort();
+  for (const n of [900, 1700, 2400]) {
+    const part = E.analyze(cs.slice(0, n), over);
+    assert.deepStrictEqual(key(part.signals, n), key(full.signals, n), 'untouched-mode prefix mismatch at ' + n);
+  }
+  console.log('ok  untouched targets: all >=2R, correct side, no lookahead (' + full.signals.length + ' signals, prefixes identical incl. targets)');
+})();
+
 console.log('\nall engine tests passed');

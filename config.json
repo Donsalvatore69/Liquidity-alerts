@@ -6,8 +6,9 @@
     { "name": "Bitcoin", "binance": "BTCUSDT", "yahoo": "BTC-USD" }
   ],
   "timeframes": ["15m"],
-  "account": { "balance": 10000, "riskPctReversal": 2, "riskPctContinuation": 3 },
+  "account": { "balance": 10000, "riskPctReversal": 1, "riskPctContinuation": 1 },
   "costs": { "Gold": 0.4, "Nasdaq": 2, "Dow Jones": 5, "Bitcoin": 40 },
+  "breakEvenPoints": { "Gold": 2, "Nasdaq": 20, "Dow Jones": 20, "Bitcoin": 100 },
   "alertWindowBars": 2,
   "engine": {
     "zoneMode": "swing",
