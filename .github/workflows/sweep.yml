@@ -1,0 +1,26 @@
+name: Stricter rules test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run the test
+        run: node sweep.js
+      - name: Show the report on the run page
+        if: always()
+        run: |
+          if [ -f sweep-report.md ]; then cat sweep-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Keep the report file
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweep-report
+          path: sweep-report.md
